@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 # ---- Base Stage ----
 ARG NODE_VERSION=26.13.1
 
@@ -47,5 +48,9 @@ ENV HOME=/home/app
 COPY --chown=app:app --from=build /usr/src/app/dist ./dist
 COPY --chown=app:app --from=prod-deps /usr/src/app/node_modules ./node_modules
 EXPOSE 3000
+# Public RDS roots for verified PostgreSQL connections.
+ADD --checksum=sha256:b1711d12bae51838581281e23b6cb97b1074016873b4dafc80ed14002462dd77 --chmod=0444 \
+    https://truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem /etc/ssl/certs/rds-us-east-1.pem
+
 USER 10001:10001
 CMD ["node", "dist/src/main.js"]
