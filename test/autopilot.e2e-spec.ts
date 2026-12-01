@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
-import * as request from 'supertest';
+import request from 'supertest';
 import type { Response } from 'supertest';
 import { KafkaService } from '../src/kafka/kafka.service';
 import { SchedulerService } from '../src/autopilot/services/scheduler.service';
@@ -230,7 +230,7 @@ describe('Autopilot Service (e2e)', () => {
       getActiveContestSubmissions: jest
         .fn()
         .mockResolvedValue([] as ActiveContestSubmission[]),
-      getActiveContestSubmissionIds: jest.fn().mockResolvedValue([]),
+      getContestSubmissionsForLatestSelection: jest.fn().mockResolvedValue([]),
       getAllSubmissionIdsOrdered: jest.fn().mockResolvedValue([]),
       getExistingReviewPairs: jest.fn().mockResolvedValue(new Set()),
       getReviewerSubmissionPairs: jest.fn().mockResolvedValue(new Set()),
@@ -1084,13 +1084,19 @@ describe('Autopilot Service (e2e)', () => {
       mockChallengeApiService.getChallengeById.mockResolvedValueOnce(
         challengeWithZeroSubmissions,
       );
-      reviewServiceMockFns.getActiveContestSubmissionIds.mockResolvedValueOnce(
+      reviewServiceMockFns.getContestSubmissionsForLatestSelection.mockResolvedValueOnce(
         [],
       );
-      resourcesServiceMockFns.getResourcesByRoleNames.mockResolvedValue([
+      const postMortemReviewers = [
         { id: 'postmortem-reviewer' },
         { id: 'postmortem-copilot' },
-      ]);
+      ];
+      resourcesServiceMockFns.getResourcesByRoleNames.mockResolvedValue(
+        postMortemReviewers,
+      );
+      resourcesServiceMockFns.ensureResourcesForMembers.mockResolvedValue(
+        postMortemReviewers,
+      );
       const postMortemPhase = {
         id: 'post-mortem-phase-id',
         name: 'Post-Mortem',
@@ -1750,7 +1756,7 @@ describe('Autopilot Service (e2e)', () => {
       mockChallengeApiService.getChallengeById.mockResolvedValueOnce(
         topgearChallenge,
       );
-      reviewServiceMockFns.getActiveContestSubmissionIds.mockResolvedValueOnce(
+      reviewServiceMockFns.getContestSubmissionsForLatestSelection.mockResolvedValueOnce(
         [],
       );
 
@@ -1806,7 +1812,7 @@ describe('Autopilot Service (e2e)', () => {
       mockChallengeApiService.getChallengeById.mockResolvedValueOnce(
         topgearChallenge,
       );
-      reviewServiceMockFns.getActiveContestSubmissionIds.mockResolvedValueOnce(
+      reviewServiceMockFns.getContestSubmissionsForLatestSelection.mockResolvedValueOnce(
         [],
       );
       resourcesServiceMockFns.getResourceByMemberHandle.mockResolvedValueOnce({

@@ -749,29 +749,27 @@ export class ReviewService {
     }
   }
 
-  async getActiveContestSubmissionIds(challengeId: string): Promise<string[]> {
-    try {
-      const submissions = await this.getActiveContestSubmissions(challengeId);
-      const submissionIds = submissions.map((record) => record.id);
-
-      void this.dbLogger.logAction('review.getActiveContestSubmissionIds', {
-        challengeId,
-        status: 'SUCCESS',
-        source: ReviewService.name,
-        details: { submissionCount: submissionIds.length },
-      });
-
-      return submissionIds;
-    } catch (error) {
-      const err = error as Error;
-      void this.dbLogger.logAction('review.getActiveContestSubmissionIds', {
-        challengeId,
-        status: 'ERROR',
-        source: ReviewService.name,
-        details: { error: err.message },
-      });
-      throw err;
-    }
+  /** A configured AI gate with entries stays open until one can enter human review. */
+  async isAiGatingAwaitingPass(
+    challengeId: string,
+    eligibleSubmissionIds: string[],
+  ): Promise<boolean> {
+    const [config] = await this.prisma.$queryRaw<
+      Array<{ awaitingPass: boolean }>
+    >(Prisma.sql`
+      SELECT c."mode" = 'AI_GATING' AND NOT EXISTS (
+        SELECT 1 FROM ${ReviewService.AI_REVIEW_DECISION_TABLE} d
+        WHERE d."configId" = c."id"
+          AND d."submissionId" = ANY(${eligibleSubmissionIds}::text[])
+          AND d."status" IN ('PASSED', 'HUMAN_OVERRIDE')
+          AND NOT d."submissionLocked"
+      ) AS "awaitingPass"
+      FROM ${ReviewService.AI_REVIEW_CONFIG_TABLE} c
+      WHERE c."challengeId" = ${challengeId}
+      ORDER BY c."version" DESC
+      LIMIT 1
+    `);
+    return config?.awaitingPass ?? false;
   }
 
   async getActiveCheckpointSubmissions(
