@@ -4,7 +4,7 @@
   "accountId": "409275337247",
   "region": "us-east-1",
   "deployRoleArn": "arn:aws:iam::409275337247:role/autopilot-v6-prod-deploy",
-  "taskRoleArn": null,
+  "taskRoleArn": "arn:aws:iam::409275337247:role/autopilot-v6-prod-msk-task",
   "executionRoleArn": "arn:aws:iam::409275337247:role/ecsTaskExecutionRole",
   "cluster": "tc-autopilot-serverless",
   "service": "autopilot-v6",
