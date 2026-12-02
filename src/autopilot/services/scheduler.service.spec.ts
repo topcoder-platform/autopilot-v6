@@ -59,8 +59,9 @@ type ReviewServiceMock = {
   getActiveContestSubmissions: MockedMethod<
     ReviewService['getActiveContestSubmissions']
   >;
-  getActiveContestSubmissionIds: MockedMethod<
-    ReviewService['getActiveContestSubmissionIds']
+  isAiGatingAwaitingPass: MockedMethod<ReviewService['isAiGatingAwaitingPass']>;
+  getContestSubmissionsForLatestSelection: MockedMethod<
+    ReviewService['getContestSubmissionsForLatestSelection']
   >;
   isInstantReviewEnabledForChallenge: MockedMethod<
     ReviewService['isInstantReviewEnabledForChallenge']
@@ -227,8 +228,12 @@ describe('SchedulerService (review phase deferral)', () => {
         createMockMethod<ReviewService['getTotalAppealCount']>(),
       getActiveContestSubmissions:
         createMockMethod<ReviewService['getActiveContestSubmissions']>(),
-      getActiveContestSubmissionIds:
-        createMockMethod<ReviewService['getActiveContestSubmissionIds']>(),
+      isAiGatingAwaitingPass:
+        createMockMethod<ReviewService['isAiGatingAwaitingPass']>(),
+      getContestSubmissionsForLatestSelection:
+        createMockMethod<
+          ReviewService['getContestSubmissionsForLatestSelection']
+        >(),
       getFailedScreeningSubmissionIds:
         createMockMethod<ReviewService['getFailedScreeningSubmissionIds']>(),
       getPassedScreeningSubmissionIds:
@@ -252,7 +257,7 @@ describe('SchedulerService (review phase deferral)', () => {
     });
     reviewService.getCompletedReviewCountForPhase.mockResolvedValue(1);
     reviewService.getActiveContestSubmissions.mockResolvedValue([]);
-    reviewService.getActiveContestSubmissionIds.mockResolvedValue([]);
+    reviewService.getContestSubmissionsForLatestSelection.mockResolvedValue([]);
     reviewService.getFailedScreeningSubmissionIds.mockResolvedValue(new Set());
     reviewService.getPassedScreeningSubmissionIds.mockResolvedValue(new Set());
     reviewService.getInProgressAiWorkflowRunCount.mockResolvedValue(0);
@@ -916,6 +921,48 @@ describe('SchedulerService (review phase deferral)', () => {
       ['workflow-ai-1'],
     );
     expect(scheduleSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries AI Screening until an eligible submission passes or is unlocked', async () => {
+    const payload = createPayload({
+      phaseId: 'ai-screening',
+      phaseTypeName: 'AI Screening',
+    });
+    const phase = createPhase({
+      id: payload.phaseId,
+      name: 'AI Screening',
+      isOpen: true,
+    });
+    challengeApiService.getPhaseDetails.mockResolvedValue(phase);
+    challengeApiService.getChallengeById.mockResolvedValue({
+      id: payload.challengeId,
+      phases: [phase],
+    } as IChallenge);
+    reviewService.getContestSubmissionsForLatestSelection.mockResolvedValue([
+      { id: 'latest', memberId: 'member', isLatest: true, submissionRank: 1 },
+      { id: 'older', memberId: 'member', isLatest: false, submissionRank: 2 },
+    ]);
+    reviewService.isAiGatingAwaitingPass
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const schedule = jest
+      .spyOn(scheduler, 'schedulePhaseTransition')
+      .mockResolvedValue('scheduled');
+    await scheduler.advancePhase(payload);
+    expect(reviewService.isAiGatingAwaitingPass).toHaveBeenCalledWith(
+      payload.challengeId,
+      ['latest'],
+    );
+    expect(challengeApiService.advancePhase).not.toHaveBeenCalled();
+    expect(schedule).toHaveBeenCalledWith(
+      expect.objectContaining({ phaseId: phase.id, state: 'END' }),
+    );
+    await scheduler.advancePhase(payload);
+    expect(challengeApiService.advancePhase).toHaveBeenCalledWith(
+      payload.challengeId,
+      phase.id,
+      'close',
+    );
   });
 
   it('closes AI Screening when no AI workflows are in progress', async () => {
@@ -1936,9 +1983,14 @@ describe('SchedulerService (review phase deferral)', () => {
       );
     });
 
-    it('keeps normal review when an active contest submission exists', async () => {
-      reviewService.getActiveContestSubmissionIds.mockResolvedValue([
-        'submission-1',
+    it('keeps an AI-locked contest submission out of the zero-submission workflow', async () => {
+      reviewService.getContestSubmissionsForLatestSelection.mockResolvedValue([
+        {
+          id: 'submission-1',
+          memberId: 'member',
+          isLatest: true,
+          submissionRank: 1,
+        },
       ]);
       expect(
         await scheduler.reconcileClosedSubmission(closedSubmissionChallenge()),
@@ -1969,7 +2021,7 @@ describe('SchedulerService (review phase deferral)', () => {
 
       expect(await scheduler.reconcileClosedSubmission(challenge)).toBe(false);
       expect(
-        reviewService.getActiveContestSubmissionIds,
+        reviewService.getContestSubmissionsForLatestSelection,
       ).not.toHaveBeenCalled();
       expect(challengeApiService.createPostMortemPhase).not.toHaveBeenCalled();
     });
