@@ -818,6 +818,31 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
               );
               return;
             }
+
+            const submissions =
+              await this.reviewService.getContestSubmissionsForLatestSelection(
+                data.challengeId,
+              );
+            const eligibleIds = selectSubmissionIdsWithinLimit(
+              submissions,
+              resolveReviewSubmissionLimit(challenge, (message) =>
+                this.logger.warn(message),
+              ),
+            );
+            if (
+              submissions.length &&
+              (await this.reviewService.isAiGatingAwaitingPass(
+                data.challengeId,
+                eligibleIds,
+              ))
+            ) {
+              await this.deferAiScreeningPhaseClosure(
+                data,
+                undefined,
+                'waiting for a passing AI decision or human override',
+              );
+              return;
+            }
           }
         } catch (error) {
           const err = error as Error;
@@ -1921,7 +1946,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Opens and schedules post-mortem when a closed Submission has no active entries.
+   * Opens and schedules post-mortem when a closed Submission has no contest entries.
    * @param data Closed submission transition identifying the challenge and phase.
    * @returns Whether zero-submission handling replaced the normal phase chain.
    * @throws Propagates lookup and workflow errors so reconciliation can retry.
@@ -1930,18 +1955,18 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     data: PhaseTransitionPayload,
   ): Promise<boolean> {
     try {
-      // Only consider active contest submissions (include null type as contest)
-      const contestSubmissionIds =
-        await this.reviewService.getActiveContestSubmissionIds(
+      // AI-locked contest entries still count when deciding whether anyone submitted.
+      const contestSubmissions =
+        await this.reviewService.getContestSubmissionsForLatestSelection(
           data.challengeId,
         );
 
-      if (contestSubmissionIds.length > 0) {
+      if (contestSubmissions.length > 0) {
         return false;
       }
 
       this.logger.log(
-        `[ZERO SUBMISSIONS] No active submissions found for challenge ${data.challengeId}; transitioning to Post-Mortem phase.`,
+        `[ZERO SUBMISSIONS] No contest submissions found for challenge ${data.challengeId}; transitioning to Post-Mortem phase.`,
       );
 
       const hasSubmitter = await this.resourcesService.hasSubmitterResource(

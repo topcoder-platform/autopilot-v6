@@ -1,3 +1,4 @@
+import { mskIamOptions } from './msk-iam';
 import {
   Inject,
   Injectable,
@@ -528,6 +529,7 @@ export class KafkaService implements OnApplicationShutdown, OnModuleInit {
     const producer = new Producer({
       clientId: this.kafkaConfig.clientId,
       bootstrapBrokers: this.kafkaConfig.brokers,
+      ...mskIamOptions(this.kafkaConfig.brokers),
       idempotent: true,
       acks: ProduceAcks.ALL,
       connectTimeout: this.kafkaConfig.connectionTimeout,
@@ -598,6 +600,7 @@ export class KafkaService implements OnApplicationShutdown, OnModuleInit {
       clientId: `${this.kafkaConfig.clientId}-${groupId}`,
       groupId,
       bootstrapBrokers: this.kafkaConfig.brokers,
+      ...mskIamOptions(this.kafkaConfig.brokers),
       autocommit: false,
       connectTimeout: this.kafkaConfig.connectionTimeout,
       requestTimeout: this.kafkaConfig.requestTimeout,

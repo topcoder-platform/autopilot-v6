@@ -15,7 +15,7 @@ autopilot operations with Kafka integration.
 
 ### 1. Prerequisites
 
-- Node.js 26.12.1 or newer in the Node 26 line (the repository uses 26.12.1)
+- Node.js 26.13.1 or newer in the Node 26 line (the repository uses 26.12.1)
 - Docker and Docker Compose
 
 The production and development container images run as the unprivileged
@@ -421,3 +421,7 @@ Configure `AUTH_SECRET` with at least 32 bytes, `LOCAL_AUTH_USERNAME`, and
 There are no default local credentials. Health endpoints remain public.
 Previously the authentication module and guard were not connected to these
 routes; callers must now authenticate before publishing.
+
+## Amazon MSK on ECS
+
+ECS injects `/config/common/global-appvar/MSK_IAM_BROKERS` as `MSK_IAM_BROKERS`. Set this SecureString to the comma-separated private IAM bootstrap addresses returned by MSK for the task region. The client verifies the broker certificate and signs each SASL/OAUTHBEARER handshake with its ECS task role. Provision its topic and consumer-group permissions before deployment. Local Kafka development can continue to use the existing broker settings.
