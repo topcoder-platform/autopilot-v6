@@ -2,6 +2,7 @@ packages:
   - .
 autoInstallPeers: false
 overrides:
+  cross-spawn@^7: 7.1.0
   brace-expansion@^1: 1.1.21
   fast-uri@^3: 3.1.9
   file-type@>=13.0.0 <21.3.2: 21.3.2
