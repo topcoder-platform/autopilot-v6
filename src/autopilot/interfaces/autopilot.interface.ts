@@ -29,6 +29,8 @@ export interface PhaseTransitionPayload {
   operator: AutopilotOperator | string; // Allow both enum and string for flexibility
   projectStatus: string;
   date?: string;
+  /** Original challenge timeline date when this queued transition is a retry. */
+  retryForDate?: string;
   challengeId: string; // Changed to string to support UUIDs
   preventFinalization?: boolean;
   // Skip automatic successor phase opening for this transition

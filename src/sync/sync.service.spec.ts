@@ -165,6 +165,58 @@ describe('SyncService', () => {
     });
   });
 
+  it.each([
+    ['unchanged timeline', 'END', 0, false],
+    ['edited overdue deadline', 'END', -60000, true],
+    ['edited future deadline', 'END', 7200000, true],
+    ['changed transition state', 'START', 0, true],
+  ] as const)(
+    'reconciles a deferred transition with a %s',
+    async (_label, queuedState, editMs, shouldReschedule) => {
+      const original = Date.now() - 600000;
+      const future = new Date(Date.now() + 3600000).toISOString();
+      schedulerService.getAllScheduledTransitionsWithData.mockReturnValue(
+        new Map([
+          [
+            'challenge|phase',
+            {
+              state: queuedState,
+              date: future,
+              retryForDate: new Date(original).toISOString(),
+            },
+          ],
+        ]),
+      );
+      const date = new Date(original + editMs).toISOString();
+      challengeApiService.getAllActiveChallenges.mockImplementation(
+        ({ status }) =>
+          status === 'ACTIVE'
+            ? [
+                {
+                  id: 'challenge',
+                  status,
+                  projectId: 1,
+                  phases: [
+                    {
+                      id: 'phase',
+                      name: 'Review',
+                      isOpen: true,
+                      scheduledEndDate: date,
+                    },
+                  ],
+                },
+              ]
+            : [],
+      );
+      await service.synchronizeChallenges();
+      expect(autopilotService.reschedulePhaseTransition).toHaveBeenCalledTimes(
+        shouldReschedule ? 1 : 0,
+      );
+      expect(autopilotService.schedulePhaseTransition).not.toHaveBeenCalled();
+      expect(autopilotService.cancelPhaseTransition).not.toHaveBeenCalled();
+    },
+  );
+
   it('matches scheduled jobs by BullMQ job ID and cancels obsolete job IDs safely', async () => {
     const challengeId = 'challenge-active';
     const phaseId = 'phase-active';

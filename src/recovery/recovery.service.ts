@@ -1,3 +1,4 @@
+import { hasPendingPhaseRetry } from '../autopilot/utils/phase-schedule.utils';
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import {
   PhaseTransitionPayload,
@@ -105,6 +106,19 @@ export class RecoveryService implements OnApplicationBootstrap {
             projectStatus: challenge.status,
             date: scheduleDate,
           };
+
+          const jobId = this.schedulerService.buildJobId(
+            challenge.id,
+            phase.id,
+          );
+          if (
+            hasPendingPhaseRetry(
+              this.schedulerService.getScheduledTransition(jobId),
+              state,
+              scheduleDate,
+            )
+          )
+            continue;
 
           const scheduleTime = new Date(scheduleDate).getTime();
           if (scheduleTime <= currentTime.getTime()) {

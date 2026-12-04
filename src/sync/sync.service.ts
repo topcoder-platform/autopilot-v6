@@ -1,3 +1,4 @@
+import { matchesPhaseSchedule } from '../autopilot/utils/phase-schedule.utils';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { AutopilotService } from '../autopilot/services/autopilot.service';
@@ -136,9 +137,7 @@ export class SyncService {
             added++;
           } else if (
             scheduledJob.date &&
-            (new Date(scheduledJob.date).getTime() !==
-              new Date(scheduleDate).getTime() ||
-              scheduledJob.state !== state)
+            !matchesPhaseSchedule(scheduledJob, state, scheduleDate)
           ) {
             this.logger.log(
               `Phase ${phaseKey} has updated timing or state. Rescheduling from ${scheduledJob.state} at ${scheduledJob.date} to ${state} at ${scheduleDate}...`,

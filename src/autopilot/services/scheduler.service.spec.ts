@@ -334,6 +334,7 @@ describe('SchedulerService (review phase deferral)', () => {
     expect(rescheduledPayload.state).toBe('END');
     expect(rescheduledPayload.phaseId).toBe(payload.phaseId);
     expect(rescheduledPayload.challengeId).toBe(payload.challengeId);
+    expect(rescheduledPayload.retryForDate).toBe(phaseDetails.scheduledEndDate);
     expect(rescheduledPayload.date).toBeDefined();
     expect(
       new Date(rescheduledPayload.date as string).getTime(),

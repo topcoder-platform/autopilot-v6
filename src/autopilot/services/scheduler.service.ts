@@ -184,6 +184,16 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       prefix: PHASE_QUEUE_PREFIX,
     });
 
+    // Delayed retries survive a process restart. Restore them before recovery runs.
+    for (const job of await this.phaseQueue.getDelayed()) {
+      if (job.data.retryForDate) {
+        this.scheduledJobs.set(
+          this.buildJobId(job.data.challengeId, job.data.phaseId),
+          job.data,
+        );
+      }
+    }
+
     this.phaseQueueWorker = new Worker<PhaseTransitionPayload>(
       PHASE_QUEUE_NAME,
       async (job) => await this.handlePhaseTransitionJob(job),
@@ -217,6 +227,10 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   private async handlePhaseTransitionJob(
     job: Job<PhaseTransitionPayload>,
   ): Promise<void> {
+    if (job.data.retryForDate) {
+      // A Kafka consumer can schedule the next retry before this worker returns.
+      await job.removeDeduplicationKey();
+    }
     await this.runScheduledTransition(String(job.id), job.data);
   }
 
@@ -303,13 +317,22 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         throw new Error('Phase queue not initialized');
       }
 
-      await this.phaseQueue.add('phase-transition', phaseData, {
-        jobId,
+      const retryKey = this.retryKey(jobId, phaseData);
+      const queueId = this.queueJobId(jobId, phaseData);
+      const added = await this.phaseQueue.add('phase-transition', phaseData, {
+        jobId: queueId,
+        deduplication: retryKey ? { id: retryKey } : undefined,
         delay: delayMs,
         removeOnComplete: true,
         attempts: 1,
       });
 
+      // On deduplication BullMQ returns the existing ID with the proposed data.
+      if (added.id && added.id !== queueId) {
+        const pending = await this.phaseQueue.getJob(added.id);
+        if (pending) this.scheduledJobs.set(jobId, pending.data);
+        return jobId;
+      }
       this.scheduledJobs.set(jobId, phaseData);
       this.logger.log(
         `Successfully scheduled job ${jobId} for ${endTime} with delay ${delayMs} ms`,
@@ -324,10 +347,29 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async runScheduledTransition(
+  private retryKey(
     jobId: string,
+    data?: PhaseTransitionPayload,
+  ): string | undefined {
+    if (data?.retryForDate) {
+      return [jobId, 'retry', data.state, Date.parse(data.retryForDate)].join(
+        '|',
+      );
+    }
+  }
+
+  private queueJobId(jobId: string, data?: PhaseTransitionPayload): string {
+    const retryKey = this.retryKey(jobId, data);
+    return retryKey && data?.date
+      ? retryKey + '|' + Date.parse(data.date)
+      : jobId;
+  }
+
+  private async runScheduledTransition(
+    queueId: string,
     phaseData: PhaseTransitionPayload,
   ): Promise<void> {
+    const jobId = this.buildJobId(phaseData.challengeId, phaseData.phaseId);
     try {
       // Before triggering the event, check if the phase still needs the transition
       const phaseDetails = await this.challengeApiService.getPhaseDetails(
@@ -340,6 +382,15 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
           `Phase ${phaseData.phaseId} not found in challenge ${phaseData.challengeId}, skipping scheduled transition`,
         );
         return;
+      }
+
+      if (phaseData.retryForDate) {
+        const timelineDate =
+          phaseData.state === 'START'
+            ? phaseDetails.scheduledStartDate
+            : phaseDetails.scheduledEndDate;
+        if (Date.parse(phaseData.retryForDate) !== Date.parse(timelineDate))
+          return;
       }
 
       // Check if the phase is in the expected state for the transition
@@ -365,6 +416,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         date: new Date().toISOString(),
       };
 
+      delete effectiveData.retryForDate;
       await this.triggerKafkaEvent(effectiveData);
     } catch (error) {
       this.logger.error(
@@ -372,7 +424,9 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         error,
       );
     } finally {
-      this.scheduledJobs.delete(jobId);
+      if (this.queueJobId(jobId, this.scheduledJobs.get(jobId)) === queueId) {
+        this.scheduledJobs.delete(jobId);
+      }
     }
   }
 
@@ -384,7 +438,10 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         throw new Error('Phase queue not initialized');
       }
 
-      const job = await this.phaseQueue.getJob(jobId);
+      const scheduled = this.scheduledJobs.get(jobId);
+      const job = await this.phaseQueue.getJob(
+        this.queueJobId(jobId, scheduled),
+      );
       if (!job) {
         this.logger.warn(
           `No BullMQ job found for phase ${jobId}, skipping cancellation`,
@@ -393,7 +450,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       }
 
       await job.remove();
-      this.scheduledJobs.delete(jobId);
+      if (this.scheduledJobs.get(jobId) === scheduled)
+        this.scheduledJobs.delete(jobId);
       this.logger.log(`Canceled scheduled transition for phase ${jobId}`);
       return true;
     } catch (error) {
@@ -616,6 +674,14 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
+      const retryData = {
+        ...data,
+        retryForDate:
+          operation === 'open'
+            ? phaseDetails.scheduledStartDate
+            : phaseDetails.scheduledEndDate,
+      };
+
       // Registration close handling
       if (operation === 'close' && phaseName === REGISTRATION_PHASE_NAME) {
         try {
@@ -624,7 +690,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
             const regChallenge =
               await this.challengeApiService.getChallengeById(data.challengeId);
             if (isTopgearTaskChallenge(regChallenge.type)) {
-              await this.deferTopgearRegistrationPhaseClosure(data);
+              await this.deferTopgearRegistrationPhaseClosure(retryData);
               return;
             }
           }
@@ -681,7 +747,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
                 reviewReadiness.reviewedSubmissionCount;
 
               await this.deferReviewPhaseClosure(
-                data,
+                retryData,
                 missingReviewCount,
                 `waiting for Marathon Match review records to exist for all latest submissions (${reviewReadiness.reviewedSubmissionCount}/${reviewReadiness.expectedSubmissionCount} present)`,
               );
@@ -698,7 +764,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
                 reviewReadiness.finalScoreSubmissionCount;
 
               await this.deferReviewPhaseClosure(
-                data,
+                retryData,
                 missingFinalScoreCount,
                 `waiting for Marathon Match final scores for all latest submissions (${reviewReadiness.finalScoreSubmissionCount}/${reviewReadiness.expectedSubmissionCount} scored)`,
               );
@@ -714,7 +780,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
             if (coverage.expected <= 0) {
               await this.deferReviewPhaseClosure(
-                data,
+                retryData,
                 undefined,
                 'no reviewers are defined for this phase',
               );
@@ -723,7 +789,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
             if (!coverage.satisfied) {
               await this.deferReviewPhaseClosure(
-                data,
+                retryData,
                 undefined,
                 `insufficient reviewer coverage (${coverage.actual}/${coverage.expected} assigned)`,
               );
@@ -738,7 +804,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
               if (completedReviews <= 0) {
                 await this.deferReviewPhaseClosure(
-                  data,
+                  retryData,
                   completedReviews,
                   'no completed reviews found',
                 );
@@ -753,7 +819,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
               );
 
             if (pendingReviews > 0) {
-              await this.deferReviewPhaseClosure(data, pendingReviews);
+              await this.deferReviewPhaseClosure(retryData, pendingReviews);
               return;
             }
           }
@@ -765,7 +831,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
           if (pendingEscalationRequests > 0) {
             await this.deferReviewPhaseClosure(
-              data,
+              retryData,
               pendingEscalationRequests,
               `${pendingEscalationRequests} pending escalation request(s) detected`,
             );
@@ -779,7 +845,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
           );
 
           await this.deferReviewPhaseClosure(
-            data,
+            retryData,
             undefined,
             'unable to verify review readiness',
           );
@@ -812,7 +878,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
             if (inProgressAiWorkflows > 0) {
               await this.deferAiScreeningPhaseClosure(
-                data,
+                retryData,
                 inProgressAiWorkflows,
                 `${inProgressAiWorkflows} in-progress AI workflow run(s) detected`,
               );
@@ -837,7 +903,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
               ))
             ) {
               await this.deferAiScreeningPhaseClosure(
-                data,
+                retryData,
                 undefined,
                 'waiting for a passing AI decision or human override',
               );
@@ -852,7 +918,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
           );
 
           await this.deferAiScreeningPhaseClosure(
-            data,
+            retryData,
             undefined,
             'unable to verify AI workflow readiness',
           );
@@ -877,7 +943,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
           if (inProgressAiWorkflows > 0) {
             await this.deferAiScreeningPhaseClosure(
-              data,
+              retryData,
               inProgressAiWorkflows,
               `${inProgressAiWorkflows} in-progress AI workflow run(s) detected`,
             );
@@ -892,7 +958,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
           if (pendingAiDecisions > 0) {
             await this.deferAiScreeningPhaseClosure(
-              data,
+              retryData,
               pendingAiDecisions,
               `${pendingAiDecisions} pending AI decision(s) detected`,
             );
@@ -906,7 +972,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
           );
 
           await this.deferAiScreeningPhaseClosure(
-            data,
+            retryData,
             undefined,
             'unable to verify AI workflow readiness',
           );
@@ -926,7 +992,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
           if (!coverage.satisfied) {
             await this.deferScreeningPhaseClosure(
-              data,
+              retryData,
               undefined,
               `insufficient screening coverage (${coverage.actual}/${coverage.expected} assigned)`,
             );
@@ -940,7 +1006,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
             );
 
           if (pendingScreening > 0) {
-            await this.deferScreeningPhaseClosure(data, pendingScreening);
+            await this.deferScreeningPhaseClosure(retryData, pendingScreening);
             return;
           }
         } catch (error) {
@@ -951,7 +1017,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
           );
 
           await this.deferScreeningPhaseClosure(
-            data,
+            retryData,
             undefined,
             'unable to verify screening readiness',
           );
@@ -981,7 +1047,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
             if (!coverage.satisfied) {
               await this.deferApprovalPhaseClosure(
-                data,
+                retryData,
                 undefined,
                 `insufficient approval coverage (${coverage.actual}/${coverage.expected} assigned)`,
               );
@@ -995,7 +1061,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
               );
 
             if (pendingApproval > 0) {
-              await this.deferApprovalPhaseClosure(data, pendingApproval);
+              await this.deferApprovalPhaseClosure(retryData, pendingApproval);
               return;
             }
 
@@ -1006,7 +1072,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
               );
             if (completedCount === 0) {
               await this.deferApprovalPhaseClosure(
-                data,
+                retryData,
                 0,
                 'no completed approval reviews detected',
               );
@@ -1025,7 +1091,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
           );
 
           await this.deferApprovalPhaseClosure(
-            data,
+            retryData,
             undefined,
             'unable to verify approval readiness',
           );
@@ -1054,7 +1120,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
           );
 
           if (pendingAppeals > 0) {
-            await this.deferAppealsPhaseClosure(data, pendingAppeals);
+            await this.deferAppealsPhaseClosure(retryData, pendingAppeals);
             return;
           }
         } catch (error) {
@@ -1064,7 +1130,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
             err.stack,
           );
 
-          await this.deferAppealsPhaseClosure(data);
+          await this.deferAppealsPhaseClosure(retryData);
           return;
         }
       }
@@ -1115,7 +1181,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
               );
 
             if (pendingReviews > 0) {
-              await this.deferAppealsPhaseOpen(data, pendingReviews);
+              await this.deferAppealsPhaseOpen(retryData, pendingReviews);
               return;
             }
           }
@@ -1125,7 +1191,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
             `[APPEALS OPEN] Unable to verify predecessor reviews before opening appeals for challenge ${data.challengeId}, phase ${data.phaseId}: ${err.message}`,
             err.stack,
           );
-          await this.deferAppealsPhaseOpen(data);
+          await this.deferAppealsPhaseOpen(retryData);
           return;
         }
       }

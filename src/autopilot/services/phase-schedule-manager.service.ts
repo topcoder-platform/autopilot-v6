@@ -1,3 +1,7 @@
+import {
+  hasPendingPhaseRetry,
+  matchesPhaseSchedule,
+} from '../utils/phase-schedule.utils';
 import { Injectable, Logger } from '@nestjs/common';
 import { ChallengeStatusEnum, PrizeSetTypeEnum } from '@prisma/client';
 import { ChallengeApiService } from '../../challenge/challenge-api.service';
@@ -121,10 +125,14 @@ export class PhaseScheduleManager {
    * and escalations before closing. Iterative and post-mortem lifecycles retain
    * their dedicated handlers.
    * @param challenge Active challenge snapshot to reconcile.
+   * @param operator Source of the challenge update or reconciliation replay.
    * @returns Number of phase closure attempts, prompting a fresh challenge read.
    * @throws Does not throw; failures are logged for the next reconciliation.
    */
-  private async closeReadyReviewPhases(challenge: IChallenge): Promise<number> {
+  private async closeReadyReviewPhases(
+    challenge: IChallenge,
+    operator: ChallengeUpdatePayload['operator'],
+  ): Promise<number> {
     if (!isActiveStatus(challenge.status)) {
       return 0;
     }
@@ -140,8 +148,16 @@ export class PhaseScheduleManager {
 
     let closedCount = 0;
 
+    const replayOperators: string[] = [
+      AutopilotOperator.SYSTEM_SYNC,
+      AutopilotOperator.SYSTEM_RECOVERY,
+    ];
+    const isReplay = replayOperators.includes(operator);
     for (const phase of openReviewPhases) {
       try {
+        if (isReplay && this.hasPendingEndRetry(challenge.id, phase)) {
+          continue;
+        }
         if (!isMarathonMatch) {
           const pending = await this.reviewService.getPendingReviewCount(
             phase.id,
@@ -233,6 +249,9 @@ export class PhaseScheduleManager {
     );
 
     const existingJob = this.schedulerService.getScheduledTransition(jobId);
+    if (hasPendingPhaseRetry(existingJob, phaseData.state, phaseData.date)) {
+      return jobId;
+    }
     if (existingJob) {
       this.logger.log(
         `Canceling existing schedule ${jobId} before scheduling new transition.`,
@@ -295,11 +314,10 @@ export class PhaseScheduleManager {
     const existingJob = this.schedulerService.getScheduledTransition(jobId);
     let wasRescheduled = false;
 
-    if (existingJob && existingJob.date && newPhaseData.date) {
-      const existingTime = new Date(existingJob.date).getTime();
-      const newTime = new Date(newPhaseData.date).getTime();
-
-      if (existingTime === newTime) {
+    if (existingJob?.date && newPhaseData.date) {
+      if (
+        matchesPhaseSchedule(existingJob, newPhaseData.state, newPhaseData.date)
+      ) {
         this.logger.log(
           `No change detected for challenge ${challengeId}, phase ${newPhaseData.phaseId}; skipping reschedule.`,
         );
@@ -336,27 +354,30 @@ export class PhaseScheduleManager {
     }
 
     try {
+      const jobId = this.schedulerService.buildJobId(
+        message.challengeId,
+        message.phaseId,
+      );
+      const previous = this.schedulerService.getScheduledTransition(jobId);
       await this.schedulerService.advancePhase(message);
       this.logger.log(
         `Successfully processed ${message.state} event for phase ${message.phaseId} (challenge ${message.challengeId})`,
       );
 
-      if (message.state === 'END') {
-        const jobId = this.schedulerService.buildJobId(
+      if (
+        message.state === 'END' &&
+        previous?.state === 'END' &&
+        !previous.retryForDate &&
+        previous === this.schedulerService.getScheduledTransition(jobId)
+      ) {
+        const canceled = await this.cancelPhaseTransition(
           message.challengeId,
           message.phaseId,
         );
-
-        if (this.schedulerService.getScheduledTransition(jobId)) {
-          const canceled = await this.cancelPhaseTransition(
-            message.challengeId,
-            message.phaseId,
+        if (canceled) {
+          this.logger.log(
+            `Cleaned up job for phase ${message.phaseId} (challenge ${message.challengeId}) from registry after consuming event.`,
           );
-          if (canceled) {
-            this.logger.log(
-              `Cleaned up job for phase ${message.phaseId} (challenge ${message.challengeId}) from registry after consuming event.`,
-            );
-          }
         }
       }
     } catch (error) {
@@ -519,8 +540,10 @@ export class PhaseScheduleManager {
         return;
       }
 
-      const reviewClosures =
-        await this.closeReadyReviewPhases(challengeDetails);
+      const reviewClosures = await this.closeReadyReviewPhases(
+        challengeDetails,
+        message.operator,
+      );
 
       if (reviewClosures > 0) {
         this.logger.log(
@@ -1202,6 +1225,12 @@ export class PhaseScheduleManager {
     this.challengeStatusCache.set(challengeId, status);
   }
 
+  private hasPendingEndRetry(challengeId: string, phase: IPhase): boolean {
+    const jobId = this.schedulerService.buildJobId(challengeId, phase.id);
+    const scheduled = this.schedulerService.getScheduledTransition(jobId);
+    return hasPendingPhaseRetry(scheduled, 'END', phase.scheduledEndDate);
+  }
+
   private async processPastDueOpenPhases(
     challenge: IChallenge,
   ): Promise<number> {
@@ -1257,7 +1286,11 @@ export class PhaseScheduleManager {
       try {
         const jobId = this.schedulerService.buildJobId(challenge.id, phase.id);
 
-        if (this.schedulerService.getScheduledTransition(jobId)) {
+        const scheduled = this.schedulerService.getScheduledTransition(jobId);
+        if (hasPendingPhaseRetry(scheduled, 'END', phase.scheduledEndDate)) {
+          continue;
+        }
+        if (scheduled) {
           const canceled =
             await this.schedulerService.cancelScheduledTransition(jobId);
 
