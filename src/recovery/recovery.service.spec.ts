@@ -14,6 +14,8 @@ describe('RecoveryService', () => {
   };
   let schedulerService: {
     triggerKafkaEvent: jest.Mock;
+    buildJobId: jest.Mock;
+    getScheduledTransition: jest.Mock;
   };
   let service: RecoveryService;
 
@@ -26,6 +28,10 @@ describe('RecoveryService', () => {
       getAllActiveChallenges: jest.fn().mockResolvedValue([]),
     };
     schedulerService = {
+      buildJobId: jest.fn(
+        (challengeId, phaseId) => challengeId + '|' + phaseId,
+      ),
+      getScheduledTransition: jest.fn(),
       triggerKafkaEvent: jest.fn().mockResolvedValue(undefined),
     };
 
@@ -34,6 +40,37 @@ describe('RecoveryService', () => {
       challengeApiService as unknown as ChallengeApiService,
       schedulerService as unknown as SchedulerService,
     );
+  });
+
+  it('keeps a recovered BullMQ retry for an overdue phase', async () => {
+    const timelineDate = new Date(Date.now() - 60000).toISOString();
+    challengeApiService.getAllActiveChallenges.mockResolvedValue([
+      {
+        id: 'challenge',
+        projectId: 1,
+        status: 'ACTIVE',
+        phases: [
+          {
+            id: 'phase',
+            name: 'Registration',
+            isOpen: true,
+            actualStartDate: timelineDate,
+            scheduledEndDate: timelineDate,
+          },
+        ],
+      },
+    ]);
+    schedulerService.getScheduledTransition.mockReturnValue({
+      state: 'END',
+      retryForDate: timelineDate,
+      date: new Date(Date.now() + 600000).toISOString(),
+    });
+    await service.onApplicationBootstrap();
+    expect(schedulerService.getScheduledTransition).toHaveBeenCalledWith(
+      'challenge|phase',
+    );
+    expect(schedulerService.triggerKafkaEvent).not.toHaveBeenCalled();
+    expect(autopilotService.schedulePhaseTransition).not.toHaveBeenCalled();
   });
 
   it('replays already-open Review phases through challenge update handling during recovery', async () => {

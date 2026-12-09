@@ -13,7 +13,7 @@ fi
 export NODE_ENV=${NODE_ENV:-development}
 export LOG_LEVEL=${LOG_LEVEL:-debug}
 
-# Start the application using ts-node-dev
+# Start the application in watch mode
 echo "Starting application in development mode..."
 mkdir -p logs
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")

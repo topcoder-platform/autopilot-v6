@@ -15,5 +15,8 @@
   "branch": "develop",
   "images": {
     "autopilot-v6": "autopilot-v6"
+  },
+  "imageUsers": {
+    "autopilot-v6": "10001:10001"
   }
 }

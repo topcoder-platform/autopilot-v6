@@ -142,6 +142,40 @@ describe('PhaseScheduleManager', () => {
     );
   });
 
+  it('keeps the future retry created while processing an END event', async () => {
+    const message = {
+      challengeId: 'challenge-1',
+      phaseId: 'phase-1',
+      projectId: 1,
+      phaseTypeName: 'Review',
+      state: 'END' as const,
+      operator: AutopilotOperator.SYSTEM_SCHEDULER,
+      projectStatus: 'ACTIVE',
+      date: new Date().toISOString(),
+    };
+    schedulerService.advancePhase.mockImplementation(async () => {
+      schedulerService.getScheduledTransition.mockReturnValue({
+        ...message,
+        retryForDate: message.date,
+        date: new Date(Date.now() + 3600000).toISOString(),
+      });
+    });
+    await service.handlePhaseTransition(message);
+    expect(schedulerService.advancePhase).toHaveBeenCalledWith(message);
+    expect(schedulerService.cancelScheduledTransition).not.toHaveBeenCalled();
+
+    // The challenge-update replay in the same sync also sees the original timeline.
+    await service.reschedulePhaseTransition(message.challengeId, message);
+    expect(schedulerService.schedulePhaseTransition).not.toHaveBeenCalled();
+    expect(schedulerService.cancelScheduledTransition).not.toHaveBeenCalled();
+    await service.reschedulePhaseTransition(message.challengeId, {
+      ...message,
+      date: new Date(Date.now() + 1800000).toISOString(),
+    });
+    expect(schedulerService.cancelScheduledTransition).toHaveBeenCalledTimes(1);
+    expect(schedulerService.schedulePhaseTransition).toHaveBeenCalledTimes(1);
+  });
+
   it('recovers an empty challenge before attempting review closure or scheduling', async () => {
     const challenge = { id: 'challenge-1', status: 'ACTIVE', phases: [] };
     challengeApiService.getChallengeById
@@ -313,6 +347,37 @@ describe('PhaseScheduleManager', () => {
       phaseReviewService.handlePhaseOpenedForChallenge,
     ).toHaveBeenCalledWith(challenge, reviewPhase.id);
     expect(reviewService.updatePendingReviewScorecards).not.toHaveBeenCalled();
+  });
+
+  it('preserves a deferred review throughout a scheduled challenge-update replay', async () => {
+    const scheduledEndDate = new Date(Date.now() - 60000).toISOString();
+    const phase = {
+      id: 'review',
+      name: 'Review',
+      isOpen: true,
+      scheduledEndDate,
+    };
+    const challenge = {
+      id: 'challenge',
+      projectId: 1,
+      status: 'ACTIVE',
+      phases: [phase],
+      reviewers: [],
+    };
+    challengeApiService.getChallengeById.mockResolvedValue(challenge);
+    schedulerService.getScheduledTransition.mockReturnValue({
+      state: 'END',
+      retryForDate: scheduledEndDate,
+      date: new Date(Date.now() + 3600000).toISOString(),
+    });
+    await service.handleChallengeUpdate({
+      ...challenge,
+      operator: AutopilotOperator.SYSTEM_SYNC,
+    });
+    expect(reviewService.getPendingReviewCount).not.toHaveBeenCalled();
+    expect(schedulerService.cancelScheduledTransition).not.toHaveBeenCalled();
+    expect(schedulerService.schedulePhaseTransition).not.toHaveBeenCalled();
+    expect(schedulerService.advancePhase).not.toHaveBeenCalled();
   });
 
   it.each(['Review', 'Checkpoint Review'])(
