@@ -1,5 +1,11 @@
 # autopilot-v6 — Data flow and classification
 
+## Personally identifiable information (PII)
+
+**Reviewer notifications.** Autopilot uses member IDs and handles from challenge resources to look up opted-in reviewers’ email addresses. It deduplicates recipients by email and publishes a phase-change notification for each recipient through the Bus API. [phase-change-notification.service.ts](../src/autopilot/services/phase-change-notification.service.ts)
+
+**Handling.** Treat the address and its association with a reviewer, challenge and phase as restricted PII. Use the challenge or phase reference when investigating delivery and omit recipient lists from general incident evidence.
+
 ## Data in motion
 
 On challenge updates, read the persisted phase schedule. Register or replace the in-process timer for the applicable phase. When the timer fires, compare the current phase state with the intended transition. On restart, recovery enumerates active challenges and reconstructs outstanding work.
