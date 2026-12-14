@@ -2,6 +2,7 @@ packages:
   - .
 autoInstallPeers: false
 overrides:
+  protobufjs@^8: 8.8.1
   cross-spawn@^7: 7.1.2
   brace-expansion@^1: 1.1.21
   fast-uri@^3: 3.1.9
