@@ -2,6 +2,7 @@ packages:
   - .
 autoInstallPeers: false
 overrides:
+  protobufjs@^8: 8.8.1
   cross-spawn@^7: 7.1.2
   brace-expansion@^1: 1.1.21
   fast-uri@^3: 3.1.9
@@ -40,7 +41,7 @@ overrides:
   flatted: 3.4.2
   valibot: 1.4.2
   find-my-way: 9.7.0
-  fast-xml-parser@^5: 5.10.1
+  fast-xml-parser@^5: 5.12.1
   picomatch@^4: 4.0.5
   tmp: 0.2.7
   moment: 2.31.0
