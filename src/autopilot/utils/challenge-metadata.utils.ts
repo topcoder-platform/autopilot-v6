@@ -1,4 +1,5 @@
 import type { IChallenge } from '../../challenge/interfaces/challenge.interface';
+import { AI_REVIEW_PHASE_NAME } from '../constants/review.constants';
 
 /**
  * Parse loosely typed challenge metadata values into booleans.
@@ -32,6 +33,21 @@ export function parseMetadataBoolean(value: unknown): boolean | null {
   }
 
   return null;
+}
+
+/**
+ * Determine whether a challenge is AI-only, i.e. it is scored by an AI Review
+ * phase rather than human review scorecards.
+ * @param challenge Challenge snapshot (or any object exposing phase names).
+ * @returns `true` when the challenge has an `AI Review` phase.
+ * @throws Never.
+ */
+export function isAiOnlyChallenge(challenge: {
+  phases?: Array<{ name?: string | null }> | null;
+}): boolean {
+  return (challenge.phases ?? []).some(
+    (phase) => phase?.name?.trim() === AI_REVIEW_PHASE_NAME,
+  );
 }
 
 /**

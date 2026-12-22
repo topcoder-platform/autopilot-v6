@@ -14,7 +14,6 @@ import { FinanceApiService } from '../../finance/finance-api.service';
 import { ReviewSummationApiService } from './review-summation-api.service';
 import {
   POST_MORTEM_REVIEWER_ROLE_NAME,
-  AI_REVIEW_PHASE_NAME,
   APPROVAL_PHASE_NAMES,
 } from '../constants/review.constants';
 import { KafkaService } from '../../kafka/kafka.service';
@@ -24,6 +23,7 @@ import { MarathonMatchApiService } from '../../marathon-match/marathon-match-api
 import { MemberApiService } from '../../member-api/member-api.service';
 import { isMarathonMatchChallenge } from '../constants/challenge.constants';
 import {
+  isAiOnlyChallenge,
   isRatedChallenge,
   parseMetadataBoolean,
   resolveReviewSubmissionLimit,
@@ -155,6 +155,7 @@ export class ChallengeCompletionService {
           placement: winner.placement,
         })),
         ignorePassingScore: isMarathonMatch,
+        useAiDecisionScores: isAiOnlyChallenge(challenge),
         allowUnlimitedSubmissions: allowMultipleReviewedSubmissions,
         maxSubmissionsPerMember,
         rankAllSubmissions: isMarathonMatch,
@@ -600,11 +601,7 @@ export class ChallengeCompletionService {
     }
 
     const isMarathonMatch = isMarathonMatchChallenge(challenge.type);
-    const isAiOnly = (challenge.phases ?? []).some(
-      (p) => p.name === AI_REVIEW_PHASE_NAME,
-    );
-
-    if (isAiOnly) {
+    if (isAiOnlyChallenge(challenge)) {
       return this.finalizeAiOnlyChallenge(challengeId, challenge);
     }
 

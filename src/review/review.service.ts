@@ -100,6 +100,9 @@ interface ChallengeResultAggregationRow {
   minimumPassingScore: number | string | null;
   reviewTypeName: string | null;
   scorecardType: string | null;
+  aiDecisionScore?: number | string | null;
+  aiDecisionStatus?: string | null;
+  aiDecisionMinPassingThreshold?: number | string | null;
 }
 
 interface ReviewSummationSummaryRecord {
@@ -235,6 +238,47 @@ export class ReviewService {
     }
 
     return ReviewService.EXCLUDED_REVIEW_TYPE_NAMES.has(normalized);
+  }
+
+  /**
+   * Resolve whether a finalized AI review decision counts as passing review.
+   * @param status Upper-cased AI decision status.
+   * @param score Decision total score.
+   * @param minPassingThreshold AI review config passing threshold, when set.
+   * @returns `true` for PASSED decisions, and for HUMAN_OVERRIDE decisions whose
+   * score meets the threshold (or that have no usable threshold).
+   * @throws Never.
+   */
+  private static isAiDecisionPassing(
+    status: string | null | undefined,
+    score: number,
+    minPassingThreshold: number | null,
+  ): boolean {
+    const normalizedStatus = status?.trim().toUpperCase();
+    if (normalizedStatus === 'PASSED') {
+      return true;
+    }
+
+    if (normalizedStatus === 'HUMAN_OVERRIDE') {
+      return minPassingThreshold === null || score >= minPassingThreshold;
+    }
+
+    return false;
+  }
+
+  /**
+   * Convert a raw numeric DB value into a finite number.
+   * @param value Raw numeric/decimal value from a raw query.
+   * @returns Finite number, or `null` when absent or not numeric.
+   * @throws Never.
+   */
+  private static toFiniteNumberOrNull(value: unknown): number | null {
+    if (value === null || value === undefined || value === '') {
+      return null;
+    }
+
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
   }
 
   private static isReviewScorecardType(
@@ -1112,17 +1156,11 @@ export class ReviewService {
         const minPassingThreshold = Number(row.minPassingThreshold);
         const hasValidThreshold = Number.isFinite(minPassingThreshold);
 
-        let isPassing: boolean;
-        if (row.status === 'PASSED') {
-          isPassing = true;
-        } else if (row.status === 'HUMAN_OVERRIDE') {
-          // For HUMAN_OVERRIDE, check score against minPassingThreshold
-          isPassing = hasValidThreshold
-            ? aggregateScore >= minPassingThreshold
-            : true;
-        } else {
-          isPassing = false;
-        }
+        const isPassing = ReviewService.isAiDecisionPassing(
+          row.status,
+          aggregateScore,
+          hasValidThreshold ? minPassingThreshold : null,
+        );
 
         return {
           submissionId: row.submissionId,
@@ -2717,16 +2755,49 @@ export class ReviewService {
    * Load non-deleted contest submissions plus aggregated review data so completion can
    * derive one canonical `challengeResult` row per member.
    * @param challengeId Challenge whose contest submissions should be aggregated.
+   * @param options.ignorePassingScore Treat every scored submission as having passed review.
+   * @param options.useAiDecisionScores Use the latest finalized AI review decision score
+   * for submissions with no human review score (AI-only challenges).
    * @returns Per-submission candidates including latest flags and review scores.
    * @throws Error when the review DB query fails.
    */
   private async getChallengeResultCandidates(
     challengeId: string,
-    options: { ignorePassingScore?: boolean } = {},
+    options: {
+      ignorePassingScore?: boolean;
+      useAiDecisionScores?: boolean;
+    } = {},
   ): Promise<ChallengeResultCandidate[]> {
     if (!challengeId) {
       return [];
     }
+
+    const aiDecisionSelect = options.useAiDecisionScores
+      ? Prisma.sql`,
+          aid."totalScore" AS "aiDecisionScore",
+          aid."status" AS "aiDecisionStatus",
+          aid."minPassingThreshold" AS "aiDecisionMinPassingThreshold"`
+      : Prisma.empty;
+    const aiDecisionJoin = options.useAiDecisionScores
+      ? Prisma.sql`
+        LEFT JOIN LATERAL (
+          SELECT
+            d."totalScore",
+            UPPER((d."status")::text) AS "status",
+            c."minPassingThreshold"
+          FROM ${ReviewService.AI_REVIEW_DECISION_TABLE} d
+          INNER JOIN ${ReviewService.AI_REVIEW_CONFIG_TABLE} c
+            ON c."id" = d."configId"
+          WHERE d."submissionId" = rs."id"
+            AND c."challengeId" = ${challengeId}
+            AND UPPER((d."status")::text) <> 'PENDING'
+          ORDER BY
+            c."version" DESC,
+            COALESCE(d."finalizedAt", d."updatedAt", d."createdAt") DESC,
+            d."id" DESC
+          LIMIT 1
+        ) aid ON true`
+      : Prisma.empty;
 
     const rows = await this.prisma.$queryRaw<ChallengeResultAggregationRow[]>(
       Prisma.sql`
@@ -2768,7 +2839,7 @@ export class ReviewService {
           r."scorecardId" AS "scorecardId",
           sc."minimumPassingScore" AS "minimumPassingScore",
           COALESCE(rt."name", r."typeId") AS "reviewTypeName",
-          sc."type" AS "scorecardType"
+          sc."type" AS "scorecardType"${aiDecisionSelect}
         FROM ranked_submissions rs
         LEFT JOIN ${ReviewService.REVIEW_TABLE} r
           ON r."submissionId" = rs."id"
@@ -2777,7 +2848,7 @@ export class ReviewService {
         LEFT JOIN ${ReviewService.SCORECARD_TABLE} sc
           ON sc."id" = r."scorecardId"
         LEFT JOIN ${ReviewService.REVIEW_TYPE_TABLE} rt
-          ON rt."id" = r."typeId"
+          ON rt."id" = r."typeId"${aiDecisionJoin}
       `,
     );
 
@@ -2802,6 +2873,9 @@ export class ReviewService {
       fallbackFinalSum: number;
       fallbackCount: number;
       fallbackPassingScore: number | null;
+      aiDecisionScore: number | null;
+      aiDecisionStatus: string | null;
+      aiDecisionMinPassingThreshold: number | null;
     }
 
     const candidatesBySubmission = new Map<
@@ -2834,6 +2908,13 @@ export class ReviewService {
           fallbackFinalSum: 0,
           fallbackCount: 0,
           fallbackPassingScore: null,
+          aiDecisionScore: ReviewService.toFiniteNumberOrNull(
+            row.aiDecisionScore,
+          ),
+          aiDecisionStatus: row.aiDecisionStatus ?? null,
+          aiDecisionMinPassingThreshold: ReviewService.toFiniteNumberOrNull(
+            row.aiDecisionMinPassingThreshold,
+          ),
         };
         candidatesBySubmission.set(submissionId, accumulator);
       }
@@ -2893,8 +2974,34 @@ export class ReviewService {
 
       const resolvedPassingScore =
         passingScore ?? this.resolvePassingScore(null);
-      const initialScore = count > 0 ? initialSum / count : 0;
-      const finalScore = count > 0 ? finalSum / count : 0;
+      let initialScore = count > 0 ? initialSum / count : 0;
+      let finalScore = count > 0 ? finalSum / count : 0;
+      let passingScoreForCandidate = resolvedPassingScore;
+      let passedReview =
+        count > 0
+          ? Boolean(options.ignorePassingScore) ||
+            finalScore >= resolvedPassingScore
+          : false;
+
+      // AI-only challenges have no human review rows, so the finalized AI
+      // decision is the authoritative score for every submitter (PM-6909).
+      if (
+        count === 0 &&
+        options.useAiDecisionScores &&
+        accumulator.aiDecisionScore !== null
+      ) {
+        initialScore = accumulator.aiDecisionScore;
+        finalScore = accumulator.aiDecisionScore;
+        passingScoreForCandidate =
+          accumulator.aiDecisionMinPassingThreshold ?? 0;
+        passedReview =
+          Boolean(options.ignorePassingScore) ||
+          ReviewService.isAiDecisionPassing(
+            accumulator.aiDecisionStatus,
+            accumulator.aiDecisionScore,
+            accumulator.aiDecisionMinPassingThreshold,
+          );
+      }
 
       candidates.push({
         submissionId: accumulator.submissionId,
@@ -2907,12 +3014,8 @@ export class ReviewService {
         isLatest: accumulator.isLatest,
         initialScore,
         finalScore,
-        passingScore: resolvedPassingScore,
-        passedReview:
-          count > 0
-            ? Boolean(options.ignorePassingScore) ||
-              finalScore >= resolvedPassingScore
-            : false,
+        passingScore: passingScoreForCandidate,
+        passedReview,
         validSubmission: isValidChallengeResultStatus(accumulator.status),
       });
     }
@@ -2936,6 +3039,7 @@ export class ReviewService {
       maxSubmissionsPerMember?: number | null;
       rankAllSubmissions?: boolean;
       ignorePassingScore?: boolean;
+      useAiDecisionScores?: boolean;
       ratedChallenge: boolean;
       actor: string;
       createdAt?: Date;
@@ -2944,6 +3048,7 @@ export class ReviewService {
   ): Promise<ChallengeResultRecord[]> {
     const candidates = await this.getChallengeResultCandidates(challengeId, {
       ignorePassingScore: options.ignorePassingScore,
+      useAiDecisionScores: options.useAiDecisionScores,
     });
     const createdAt = options.createdAt ?? new Date();
     const updatedAt = options.updatedAt ?? createdAt;
@@ -2978,6 +3083,7 @@ export class ReviewService {
       maxSubmissionsPerMember?: number | null;
       rankAllSubmissions?: boolean;
       ignorePassingScore?: boolean;
+      useAiDecisionScores?: boolean;
       ratedChallenge: boolean;
       actor: string;
       createdAt?: Date;

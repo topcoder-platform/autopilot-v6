@@ -518,6 +518,204 @@ describe('ReviewService', () => {
   });
 
   describe('buildChallengeResultRecordsForChallenge', () => {
+    const buildAiOnlyRow = (overrides: Record<string, unknown>) => ({
+      submissionId: 'submission',
+      memberId: '100',
+      submissionRank: 1,
+      submittedDate: new Date('2024-01-01T00:00:00.000Z'),
+      createdAt: new Date('2024-01-01T00:00:00.000Z'),
+      updatedAt: new Date('2024-01-01T00:00:00.000Z'),
+      status: 'ACTIVE',
+      isLatest: true,
+      initialScore: null,
+      finalScore: null,
+      scorecardId: null,
+      minimumPassingScore: null,
+      reviewTypeName: null,
+      scorecardType: null,
+      aiDecisionScore: null,
+      aiDecisionStatus: null,
+      aiDecisionMinPassingThreshold: null,
+      ...overrides,
+    });
+
+    const aiOnlyRows = () => [
+      buildAiOnlyRow({
+        submissionId: 'winner-submission',
+        memberId: '101',
+        aiDecisionScore: '92.5',
+        aiDecisionStatus: 'PASSED',
+        aiDecisionMinPassingThreshold: '70',
+      }),
+      buildAiOnlyRow({
+        submissionId: 'runner-up-submission',
+        memberId: '102',
+        aiDecisionScore: '88',
+        aiDecisionStatus: 'PASSED',
+        aiDecisionMinPassingThreshold: '70',
+      }),
+      buildAiOnlyRow({
+        submissionId: 'passing-non-winner-submission',
+        memberId: '103',
+        aiDecisionScore: 81.25,
+        aiDecisionStatus: 'PASSED',
+        aiDecisionMinPassingThreshold: 70,
+      }),
+      buildAiOnlyRow({
+        submissionId: 'override-below-threshold-submission',
+        memberId: '104',
+        aiDecisionScore: 65,
+        aiDecisionStatus: 'HUMAN_OVERRIDE',
+        aiDecisionMinPassingThreshold: 70,
+      }),
+      buildAiOnlyRow({
+        submissionId: 'failed-submission',
+        memberId: '105',
+        aiDecisionScore: 40,
+        aiDecisionStatus: 'FAILED',
+        aiDecisionMinPassingThreshold: 70,
+      }),
+      buildAiOnlyRow({
+        submissionId: 'no-decision-submission',
+        memberId: '106',
+      }),
+    ];
+
+    const aiOnlyOptions = {
+      placementWinners: [
+        { userId: 101, placement: 1 },
+        { userId: 102, placement: 2 },
+      ],
+      allowUnlimitedSubmissions: false,
+      maxSubmissionsPerMember: 1,
+      ratedChallenge: true,
+      actor: 'autopilot',
+      createdAt: new Date('2024-01-03T00:00:00.000Z'),
+      updatedAt: new Date('2024-01-03T00:00:00.000Z'),
+    };
+
+    it('scores every AI-only submitter from the latest AI review decision', async () => {
+      prismaMock.$queryRaw.mockResolvedValue(aiOnlyRows());
+
+      const records = await service.buildChallengeResultRecordsForChallenge(
+        challengeId,
+        { ...aiOnlyOptions, useAiDecisionScores: true },
+      );
+
+      const byUser = new Map(records.map((record) => [record.userId, record]));
+      expect(byUser.get('101')).toEqual(
+        objectContaining({
+          initialScore: 92.5,
+          finalScore: 92.5,
+          placement: 1,
+          passedReview: true,
+          rated: true,
+          ratingOrder: 1,
+        }),
+      );
+      expect(byUser.get('102')).toEqual(
+        objectContaining({
+          finalScore: 88,
+          placement: 2,
+          rated: true,
+          ratingOrder: 2,
+        }),
+      );
+      expect(byUser.get('103')).toEqual(
+        objectContaining({
+          finalScore: 81.25,
+          placement: 0,
+          passedReview: true,
+          rated: true,
+          ratingOrder: 3,
+        }),
+      );
+      expect(byUser.get('104')).toEqual(
+        objectContaining({
+          finalScore: 65,
+          passedReview: false,
+          rated: false,
+          ratingOrder: null,
+        }),
+      );
+      expect(byUser.get('105')).toEqual(
+        objectContaining({
+          finalScore: 40,
+          passedReview: false,
+          rated: false,
+        }),
+      );
+      expect(byUser.get('106')).toEqual(
+        objectContaining({
+          finalScore: 0,
+          passedReview: false,
+          rated: false,
+        }),
+      );
+
+      const rawQuery = prismaMock.$queryRaw.mock.calls[0]?.[0] as {
+        sql?: string;
+        values?: unknown[];
+      };
+      expect(rawQuery.sql).toContain('"aiReviewDecision"');
+      expect(rawQuery.sql).toContain('"aiDecisionScore"');
+      expect(rawQuery.values).toContain(challengeId);
+    });
+
+    it('prefers human review scores over AI decision scores when both exist', async () => {
+      prismaMock.$queryRaw.mockResolvedValue([
+        buildAiOnlyRow({
+          submissionId: 'human-reviewed-submission',
+          memberId: '101',
+          initialScore: 77,
+          finalScore: 79,
+          scorecardId: 'scorecard-1',
+          minimumPassingScore: 75,
+          reviewTypeName: 'Review',
+          scorecardType: 'REVIEW',
+          aiDecisionScore: 95,
+          aiDecisionStatus: 'PASSED',
+          aiDecisionMinPassingThreshold: 70,
+        }),
+      ]);
+
+      const records = await service.buildChallengeResultRecordsForChallenge(
+        challengeId,
+        { ...aiOnlyOptions, useAiDecisionScores: true },
+      );
+
+      expect(records).toEqual([
+        objectContaining({
+          userId: '101',
+          initialScore: 77,
+          finalScore: 79,
+          passedReview: true,
+        }),
+      ]);
+    });
+
+    it('does not read AI review decisions unless requested', async () => {
+      prismaMock.$queryRaw.mockResolvedValue(aiOnlyRows());
+
+      const records = await service.buildChallengeResultRecordsForChallenge(
+        challengeId,
+        aiOnlyOptions,
+      );
+
+      const byUser = new Map(records.map((record) => [record.userId, record]));
+      expect(byUser.get('103')).toEqual(
+        objectContaining({ finalScore: 0, passedReview: false, rated: false }),
+      );
+      expect(byUser.get('101')).toEqual(
+        objectContaining({ finalScore: 0, placement: 1, rated: true }),
+      );
+
+      const rawQuery = prismaMock.$queryRaw.mock.calls[0]?.[0] as {
+        sql?: string;
+      };
+      expect(rawQuery.sql).not.toContain('"aiReviewDecision"');
+    });
+
     it('prefers the latest submission when submissions are limited', async () => {
       prismaMock.$queryRaw.mockResolvedValue([
         {

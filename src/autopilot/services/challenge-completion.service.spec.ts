@@ -54,6 +54,9 @@ describe('ChallengeCompletionService', () => {
     getTopCheckpointReviewScores: jest.MockedFunction<
       ReviewService['getTopCheckpointReviewScores']
     >;
+    getAiDecisionSummaries: jest.MockedFunction<
+      ReviewService['getAiDecisionSummaries']
+    >;
   };
   let resourcesService: {
     getMemberHandleMap: jest.MockedFunction<
@@ -357,6 +360,7 @@ describe('ChallengeCompletionService', () => {
       getScorecardIdByName: jest.fn().mockResolvedValue(null),
       createPendingReview: jest.fn().mockResolvedValue(true),
       getTopCheckpointReviewScores: jest.fn().mockResolvedValue([]),
+      getAiDecisionSummaries: jest.fn().mockResolvedValue([]),
     };
 
     resourcesService = {
@@ -940,6 +944,7 @@ describe('ChallengeCompletionService', () => {
       challenge.id,
       expect.objectContaining({
         ignorePassingScore: true,
+        useAiDecisionScores: false,
         rankAllSubmissions: true,
         ratedChallenge: true,
         placementWinners: [expect.objectContaining({ userId: 102 })],
@@ -956,6 +961,68 @@ describe('ChallengeCompletionService', () => {
     expect(memberApiService.refreshMemberStats).toHaveBeenCalledWith(
       'user101',
       challenge.id,
+    );
+  });
+
+  it('syncs AI-only challenge results from AI decision scores for every submitter', async () => {
+    const challenge = buildChallenge({
+      prizeSets: [buildPlacementPrizeSet(1)],
+      numOfSubmissions: 2,
+      metadata: { rated: 'true' },
+      phases: [
+        {
+          id: 'ai-review-phase-id',
+          phaseId: 'ai-review-template',
+          name: 'AI Review',
+          description: null,
+          isOpen: false,
+          duration: 0,
+          scheduledStartDate: baseTimestamp,
+          scheduledEndDate: baseTimestamp,
+          actualStartDate: baseTimestamp,
+          actualEndDate: baseTimestamp,
+          predecessor: null,
+          constraints: [],
+        },
+      ],
+    });
+    challengeApiService.getChallengeById.mockResolvedValue(challenge);
+    reviewService.getAiDecisionSummaries.mockResolvedValueOnce([
+      {
+        submissionId: 'sub-1',
+        legacySubmissionId: null,
+        memberId: '101',
+        submittedDate: new Date('2024-01-02T10:00:00.000Z'),
+        aggregateScore: 91,
+        scorecardId: null,
+        scorecardLegacyId: null,
+        passingScore: 70,
+        isPassing: true,
+      },
+      {
+        submissionId: 'sub-2',
+        legacySubmissionId: null,
+        memberId: '102',
+        submittedDate: new Date('2024-01-02T09:00:00.000Z'),
+        aggregateScore: 84,
+        scorecardId: null,
+        scorecardLegacyId: null,
+        passingScore: 70,
+        isPassing: true,
+      },
+    ]);
+
+    const result = await service.finalizeChallenge(challenge.id);
+
+    expect(result).toBe(true);
+    expect(reviewService.generateReviewSummaries).not.toHaveBeenCalled();
+    expect(reviewService.syncChallengeResultsForChallenge).toHaveBeenCalledWith(
+      challenge.id,
+      expect.objectContaining({
+        useAiDecisionScores: true,
+        ratedChallenge: true,
+        placementWinners: [{ userId: 101, placement: 1 }],
+      }),
     );
   });
 
