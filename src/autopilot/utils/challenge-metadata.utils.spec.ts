@@ -1,4 +1,27 @@
-import { resolveReviewSubmissionLimit } from './challenge-metadata.utils';
+import {
+  isAiOnlyChallenge,
+  resolveReviewSubmissionLimit,
+} from './challenge-metadata.utils';
+
+describe('isAiOnlyChallenge', () => {
+  it('returns true when the challenge has an AI Review phase', () => {
+    expect(
+      isAiOnlyChallenge({
+        phases: [{ name: 'Submission' }, { name: ' AI Review ' }],
+      }),
+    ).toBe(true);
+  });
+
+  it('returns false for human-reviewed or AI-screened challenges', () => {
+    expect(
+      isAiOnlyChallenge({
+        phases: [{ name: 'AI Screening' }, { name: 'Review' }],
+      }),
+    ).toBe(false);
+    expect(isAiOnlyChallenge({ phases: null })).toBe(false);
+    expect(isAiOnlyChallenge({})).toBe(false);
+  });
+});
 
 describe('resolveReviewSubmissionLimit', () => {
   const buildChallenge = (

@@ -5,12 +5,15 @@ import {
   PrizeSetTypeEnum,
 } from '@prisma/client';
 import { ReviewService } from '../src/review/review.service';
+import { AI_REVIEW_PHASE_NAME } from '../src/autopilot/constants/review.constants';
 import {
   challengeAllowsUnlimitedSubmissions,
+  isAiOnlyChallenge,
   isRatedChallenge,
 } from '../src/autopilot/utils/challenge-metadata.utils';
 
 interface CliOptions {
+  aiOnly: boolean;
   challengeIds: string[];
   concurrency: number;
   dryRun: boolean;
@@ -26,6 +29,7 @@ interface CliOptions {
  */
 function parseArgs(argv: string[]): CliOptions {
   const options: CliOptions = {
+    aiOnly: false,
     challengeIds: [],
     concurrency: 5,
     dryRun: false,
@@ -38,6 +42,11 @@ function parseArgs(argv: string[]): CliOptions {
 
     if (arg === '--dry-run') {
       options.dryRun = true;
+      continue;
+    }
+
+    if (arg === '--ai-only') {
+      options.aiOnly = true;
       continue;
     }
 
@@ -120,6 +129,7 @@ function printUsage(): void {
 
 Options:
   --challengeId <id[,id...]>   Restrict the run to one or more challenge ids.
+  --ai-only                    Only process AI-only challenges (challenges with an AI Review phase).
   --updated-since <iso>        Only process completed challenges updated on/after the timestamp.
   --limit <n>                  Maximum number of challenges to process.
   --concurrency <n>            Parallel challenge workers. Default: 5.
@@ -227,6 +237,15 @@ async function main(): Promise<void> {
               },
             }
           : {}),
+        ...(options.aiOnly
+          ? {
+              phases: {
+                some: {
+                  name: AI_REVIEW_PHASE_NAME,
+                },
+              },
+            }
+          : {}),
         ...(options.updatedSince
           ? {
               updatedAt: {
@@ -255,6 +274,11 @@ async function main(): Promise<void> {
             userId: true,
             placement: true,
             type: true,
+          },
+        },
+        phases: {
+          select: {
+            name: true,
           },
         },
       },
@@ -294,6 +318,7 @@ async function main(): Promise<void> {
           (message) => console.warn(`[${challenge.id}] ${message}`),
         );
         const ratedChallenge = isRatedChallenge({ metadata });
+        const useAiDecisionScores = isAiOnlyChallenge(challenge);
         const createdAt = resolveCreatedAt(challenge);
 
         if (options.dryRun) {
@@ -303,6 +328,7 @@ async function main(): Promise<void> {
               {
                 placementWinners,
                 allowUnlimitedSubmissions,
+                useAiDecisionScores,
                 ratedChallenge,
                 actor: 'autopilot-challenge-result-backfill',
                 createdAt,
@@ -311,8 +337,10 @@ async function main(): Promise<void> {
             );
 
           totalRowsBuilt += rows.length;
+          const ratedRows = rows.filter((row) => row.rated).length;
+          const scoredRows = rows.filter((row) => row.finalScore > 0).length;
           console.log(
-            `[${index + 1}/${challenges.length}] ${challenge.id} dry-run rowsBuilt=${rows.length}`,
+            `[${index + 1}/${challenges.length}] ${challenge.id} dry-run rowsBuilt=${rows.length} scoredRows=${scoredRows} ratedRows=${ratedRows} aiDecisionScores=${useAiDecisionScores}`,
           );
           return;
         }
@@ -322,6 +350,7 @@ async function main(): Promise<void> {
           {
             placementWinners,
             allowUnlimitedSubmissions,
+            useAiDecisionScores,
             ratedChallenge,
             actor: 'autopilot-challenge-result-backfill',
             createdAt,
@@ -345,12 +374,16 @@ async function main(): Promise<void> {
         : `Backfill complete. rowsBuilt=${totalRowsBuilt} rowsUpserted=${totalRowsUpserted} staleRowsDeleted=${totalRowsDeleted}`,
     );
   } finally {
-    await Promise.all([challengeClient.$disconnect(), reviewClient.$disconnect()]);
+    await Promise.all([
+      challengeClient.$disconnect(),
+      reviewClient.$disconnect(),
+    ]);
   }
 }
 
 void main().catch((error) => {
-  const message = error instanceof Error ? error.stack ?? error.message : String(error);
+  const message =
+    error instanceof Error ? (error.stack ?? error.message) : String(error);
   console.error(message);
   process.exitCode = 1;
 });
