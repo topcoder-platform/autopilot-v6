@@ -4,6 +4,9 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { AutopilotPrismaService } from './autopilot-prisma.service';
 
+/** Autopilot action log rows older than this many days are purged daily. */
+export const AUTOPILOT_ACTIONS_RETENTION_DAYS = 30;
+
 @Injectable()
 export class AutopilotActionsCleanupService {
   private readonly logger = new Logger(AutopilotActionsCleanupService.name);
@@ -31,8 +34,9 @@ export class AutopilotActionsCleanupService {
       return;
     }
 
-    const cutoff = new Date();
-    cutoff.setMonth(cutoff.getMonth() - 2);
+    const cutoff = new Date(
+      Date.now() - AUTOPILOT_ACTIONS_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+    );
 
     try {
       await this.ensureSchema();
@@ -74,6 +78,14 @@ export class AutopilotActionsCleanupService {
           "details" JSONB NULL,
           "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
+      `,
+    );
+
+    // Lets the retention DELETE use an index range scan instead of a full table scan.
+    await this.prisma.$executeRaw(
+      Prisma.sql`
+        CREATE INDEX IF NOT EXISTS "idx_autopilot_actions_created_at"
+          ON "autopilot"."actions" ("createdAt")
       `,
     );
   }

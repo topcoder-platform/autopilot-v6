@@ -20,6 +20,7 @@ model AutopilotAction {
   createdAt   DateTime @default(now())
 
   @@index([challengeId])
+  @@index([createdAt], map: "idx_autopilot_actions_created_at")
   @@map("actions")
   @@schema("autopilot")
 }

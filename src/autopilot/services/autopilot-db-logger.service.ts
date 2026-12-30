@@ -131,6 +131,13 @@ export class AutopilotDbLoggerService {
         `,
       );
 
+      await this.prisma.$executeRaw(
+        Prisma.sql`
+          CREATE INDEX IF NOT EXISTS "idx_autopilot_actions_created_at"
+            ON "autopilot"."actions" ("createdAt")
+        `,
+      );
+
       this.schemaReady = true;
     } finally {
       this.initializing = undefined;
